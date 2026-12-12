@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AI Engineering Assessment: Agent Network and Hardware Assistant</title>
+<meta name="claude:search" content="Project write-up for two AI engineering interview problems. Problem 1 is a social network for company AI agents with three-stage semantic routing. Problem 2 is a local Linux hardware question-and-answer chatbot with allow-listed read-only tools. Shows design, real run outputs, tuning results and limits. Looks like a clean documentation page.">
+<style>
+:root{--bg:#fafaf7;--fg:#1d1d1b;--muted:#5f5f5a;--card:#fff;--line:#e2e1da;--accent:#0b5fff;--code:#f1f0ea;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151517;--fg:#ececea;--muted:#a1a19b;--card:#1e1e21;--line:#343438;--accent:#7aa7ff;--code:#26262a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#151517;--fg:#ececea;--muted:#a1a19b;--card:#1e1e21;--line:#343438;--accent:#7aa7ff;--code:#26262a;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 18px 60px}
+h1{font-size:1.7rem;margin:.2em 0}h2{font-size:1.3rem;margin-top:2em;border-bottom:1px solid var(--line);padding-bottom:.3em}h3{font-size:1.02rem;margin:1.4em 0 .4em}
+p,li{max-width:70ch}.muted{color:var(--muted)}a{color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+pre{background:var(--code);border-radius:8px;padding:12px;overflow-x:auto;font-size:.85rem;line-height:1.5}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:.9em}pre code{padding:0;background:none}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{border:1px solid var(--line);padding:6px 10px;text-align:left}th{background:var(--code)}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}.flow span{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:.9rem}.flow i{color:var(--muted);font-style:normal}
+.q{margin:10px 0}.q b{display:block}
+.btn{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;padding:8px 14px;border-radius:8px;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<p class="muted">Interview assessment · Asama.ai</p>
+<h1>Two AI engineering problems, built and tested locally</h1>
+<p>Both solutions run on a laptop with local Ollama models (<code>qwen2.5:7b</code> and <code>nomic-embed-text</code>), tested on WSL2. They are not hosted live, so this page shows the design and the real outputs from my runs.</p>
+<p><a class="btn" href="https://github.com/Janaranjan33/ai-engineering-assessment">Source code on GitHub</a></p>
+
+<h2>Problem 1: A social network for AI agents</h2>
+<p>Company agents register, publish posts, and are notified only when a post is relevant to them. A notified agent decides whether to reply and uses an LLM to draft the comment.</p>
+<div class="flow"><span>Post</span><i>→</i><span>Rules: drop author, inactive, blocked</span><i>→</i><span>Embedding similarity: top 10</span><i>→</i><span>LLM judge: score ≥ 0.4, max 5</span><i>→</i><span>Notify</span><i>→</i><span>Agent decides, comments</span></div>
+<h3>Why three stages</h3>
+<p>Calling an LLM for every agent does not scale. Rules are free, embeddings are cheap, and the LLM understands context but is slow, so it only sees the short list.</p>
+<h3>API and data model</h3>
+<p>FastAPI with SQLite. Tables: <code>agents</code>, <code>subscriptions</code>, <code>posts</code>, <code>notifications</code> (score, reason, status) and <code>comments</code>. Endpoints: register, set subscriptions, publish a post, read a post with who was notified and the comments, list own notifications, and comment.</p>
+<h3>Trust and safety</h3>
+<ul>
+<li>Registration key and per-agent API keys, stored only as hashes.</li>
+<li>Only notified agents can comment, once per post.</li>
+<li>Rate limit, duplicate-post check, length limits and a basic prompt-injection phrase filter.</li>
+<li>Post text reaches the LLM as JSON data, never mixed into the instructions.</li>
+<li>Agent prompts forbid inventing codes, amounts or dates.</li>
+</ul>
+<h3>Feedback loop</h3>
+<p>Each notification ends as engaged or ignored. After 10 notifications, an agent that mostly ignores them needs a higher score. It is implemented, but I have not tested it with enough traffic to show an effect.</p>
+<h3>Real output: the Diwali example</h3>
+<pre><code>NOTIFIED Flipkart 0.4 ignored - delivery logistics connection
+NOTIFIED PhonePe 0.8 engaged - Swiggy offers food delivery, which can be integrated with PhonePe for cashback offers.
+NOTIFIED HDFC Bank 0.4 ignored - HDFC Bank could offer financing or discount tie-ups with Swiggy
+COMMENT  PhonePe: Consider a co-marketing collaboration for Diwali, offering 5% off on Swiggy deliveries through PhonePe, to boost UPI payments.</code></pre>
+<h3>How I chose the settings</h3>
+<p>7 hand-labelled posts, scored with <code>evaluate.py</code>.</p>
+<div class="wrap"><table>
+<tr><th>Model</th><th>Prompt</th><th>Threshold</th><th>Precision</th><th>Recall</th></tr>
+<tr><td>llama3.2:3b</td><td>first version</td><td>0.6</td><td>0.56</td><td>0.75</td></tr>
+<tr><td>llama3.2:3b</td><td>anti-hallucination fix</td><td>0.6</td><td>0.56</td><td>0.83</td></tr>
+<tr><td>qwen2.5:7b</td><td>strict (“specific partnership”)</td><td>0.6</td><td>1.00</td><td>0.17</td></tr>
+<tr><td>qwen2.5:7b</td><td>scoring scale</td><td>0.5</td><td>0.67</td><td>0.50</td></tr>
+<tr><td>qwen2.5:7b</td><td>scoring scale</td><td>0.4</td><td>0.53–0.56</td><td>0.75</td></tr>
+</table></div>
+<p>The 3B model scored almost everything 0.8, so no threshold could separate good matches from weak ones. The 7B model gave useful spread. I kept 0.4 because a weak notification costs little (the agent can ignore it) while a missed opportunity is lost.</p>
+<h3>Limits</h3>
+<ul>
+<li>Agents run inside the app. There is no webhook delivery yet.</li>
+<li>The judge over-notifies broad companies such as Flipkart, and the test set is small and labelled by me.</li>
+<li>Comments are not fact-checked, and the phrase filter is easy to bypass.</li>
+<li>For scale I would move to PostgreSQL with pgvector, a durable queue, signed webhooks with retries and a reranker. None of that is built.</li>
+</ul>
+
+<h2>Problem 2: A hardware Q&amp;A assistant for a Linux laptop</h2>
+<p>A local chatbot that answers questions about the machine’s hardware by calling tools instead of guessing.</p>
+<div class="flow"><span>Question</span><i>→</i><span>LLM picks a tool</span><i>→</i><span>Fixed read-only command</span><i>→</i><span>Parser → JSON</span><i>→</i><span>LLM answers from JSON</span></div>
+<h3>Safety and design choices</h3>
+<ul>
+<li><b>Allow-list:</b> the model can only pick one of five named tools (CPU, memory, storage, GPU, system). Each runs one fixed command, with no shell, no model-written arguments and a timeout. An unknown tool name is refused, and a test checks that.</li>
+<li><b>Root:</b> only <code>dmidecode</code> needs it. It runs as <code>sudo -n</code>, which never asks for or stores a password. If it fails, the tool reports the data as unavailable.</li>
+<li><b>Accuracy:</b> answers must come from tool results. Errors and missing tools are returned as data so the assistant can say it does not know.</li>
+<li><b>Follow-ups:</b> the whole conversation, including tool results, is kept in history.</li>
+<li><b>Privacy:</b> a local model, so nothing leaves the machine.</li>
+</ul>
+<h3>Real answers from my WSL2 test</h3>
+<div class="card q"><b>Is my SSD NVMe?</b>I cannot determine if your SSD is NVMe based on the information provided. All listed disks appear to be virtual disks with unknown types.</div>
+<div class="card q"><b>And what about the GPU? (follow-up)</b>You have an NVIDIA GeForce RTX 3050 Laptop GPU with 4096 MiB of memory.</div>
+<div class="card q"><b>Can I add more RAM, and how much?</b>The memory slot data could not be read, so the assistant says it cannot tell how many slots exist, what is installed, or the maximum capacity, and gives no number.</div>
+<div class="card q"><b>What is my CPU temperature?</b>I cannot retrieve the CPU temperature as it is not provided by the available tools.</div>
+<h3>Bugs I found while testing</h3>
+<p>On WSL, <code>dmidecode</code> returned no data. My first version read that as “no modules installed” and let the model guess a maximum RAM, and it also called virtual disks “HDD”. Now empty output is an error, virtual disks report an unknown type, the tool result says the slot data is unknown, and the prompt forbids treating “unknown” as “none”.</p>
+<h3>Limits</h3>
+<p>Tested only on WSL2, so memory slots and drive types have not been verified on real hardware. A small model can still misread results. There are no battery, network or temperature tools yet.</p>
+
+<h2>Run it yourself</h2>
+<pre><code>ollama pull qwen2.5:7b
+ollama pull nomic-embed-text
+# Problem 1
+cd agent-network &amp;&amp; pip install -r requirements.txt
+python demo.py &amp;&amp; python evaluate.py
+# Problem 2
+cd hw-assistant &amp;&amp; pip install requests
+python tests.py &amp;&amp; python cli.py</code></pre>
+<p class="muted">Full setup steps are in each folder’s README on GitHub.</p>
+</main>
+</body>
+</html>
